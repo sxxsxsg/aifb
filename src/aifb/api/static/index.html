@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aifb — identity profiles</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 1280px; padding: 24px 16px; }
+  .layout { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+  aside { border: 1px solid #8884; border-radius: 12px; padding: 14px; position: sticky; top: 16px; }
+  aside h2 { font-size: 15px; margin: 0 0 10px; }
+  #agent-log { font-size: 12px; white-space: pre-wrap; max-height: 320px; overflow: auto;
+               border-top: 1px solid #8883; margin-top: 10px; padding-top: 10px; }
+  aside label { margin-bottom: 8px; } aside textarea { padding: 7px; border-radius: 8px;
+               border: 1px solid #8886; background: transparent; font-size: 14px; }
+  h1 { font-size: 20px; } h1 span { opacity: .55; font-weight: 400; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(280px,1fr)); gap: 12px; }
+  .card { border: 1px solid #8884; border-radius: 12px; padding: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 4px; }
+  .meta { font-size: 13px; opacity: .75; line-height: 1.5; }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  button { padding: 6px 12px; border-radius: 8px; border: 1px solid #8886;
+           background: transparent; cursor: pointer; font-size: 13px; }
+  button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+  button.danger { color: #dc2626; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+         background: #999; margin-right: 6px; }
+  .dot.on { background: #16a34a; }
+  form { border: 1px solid #8884; border-radius: 12px; padding: 14px; margin: 16px 0;
+         display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 10px; }
+  label { font-size: 12px; display: grid; gap: 4px; }
+  input, select { padding: 7px; border-radius: 8px; border: 1px solid #8886;
+                  background: transparent; font-size: 14px; }
+  #msg { white-space: pre-wrap; font-size: 13px; margin: 12px 0; }
+  .err { color: #dc2626; } .warn { color: #d97706; }
+</style>
+</head>
+<body>
+<h1>aifb <span>identity profiles</span></h1>
+<div id="msg"></div>
+<form id="create">
+  <label>Profile id<input name="id" required pattern="[a-z0-9][a-z0-9_-]{1,63}" placeholder="sg-work"></label>
+  <label>Template<select name="template" id="templates"></select></label>
+  <label>Proxy (socks5://host:port, optional)<input name="proxy" placeholder="socks5://127.0.0.1:1080"></label>
+  <label>&nbsp;<button class="primary" type="submit">Create profile</button></label>
+</form>
+<div class="layout">
+<div class="grid" id="profiles"></div>
+<aside>
+  <h2>AI Agent</h2>
+  <label>Profile<select id="agent-profile"></select></label>
+  <label>Model<input id="agent-model" value="gpt-4o-mini"></label>
+  <label>Base URL<input id="agent-base" value="https://api.openai.com/v1"></label>
+  <label>Task<textarea id="agent-task" rows="3"
+    placeholder="Open example.com and tell me the title"></textarea></label>
+  <button class="primary" id="agent-run">Run task</button>
+  <div id="agent-log">Agent steps and answer appear here. Password, captcha
+and payment pages pause for you.</div>
+</aside>
+</div>
+<script>
+const token = location.hash.slice(1);
+const headers = {"Content-Type": "application/json", "x-aifb-token": token};
+const msg = (t, cls="") => { const m = document.getElementById("msg");
+  m.textContent = t; m.className = cls; };
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.status);
+  return data;
+}
+async function loadTemplates() {
+  const list = await api("/templates");
+  document.getElementById("templates").innerHTML =
+    list.map(t => `<option value="${t.id}">${t.label}</option>`).join("");
+}
+async function load() {
+  const list = await api("/profiles");
+  document.getElementById("profiles").innerHTML = list.map(p => `
+    <div class="card">
+      <h2><span class="dot ${p.running ? "on" : ""}"></span>${p.id}</h2>
+      <div class="meta">
+        ${p.browser.os}${p.browser.template ? " · " + p.browser.template : ""}<br>
+        ${p.browser.locale || "-"} · ${p.browser.timezone || "-"} · ${p.browser.headless_mode}<br>
+        proxy: ${p.proxy ? p.proxy.host + ":" + p.proxy.port +
+          " (" + (p.proxy.expected_country || "?") + ")" : "none"}
+      </div>
+      <div class="row">
+        ${p.running
+          ? `<button onclick="act('${p.id}','close')">Close browser</button>`
+          : `<button class="primary" onclick="act('${p.id}','launch')">Launch</button>`}
+        <button onclick="check('${p.id}')">Check</button>
+        <button class="danger" onclick="del('${p.id}')">Delete</button>
+      </div>
+    </div>`).join("") || "<p>No profiles yet.</p>";
+}
+async function act(id, what) {
+  msg(what === "launch" ? `Launching ${id} (egress check first)…` : `Closing ${id}…`);
+  try { await api(`/profiles/${id}/${what}`, {method: "POST", body: "{}"});
+        msg(""); } catch (e) { msg(e.message, "err"); }
+  load();
+}
+async function check(id) {
+  try {
+    const r = await api(`/profiles/${id}/check`);
+    msg(r.issues.length
+      ? r.issues.map(i => `[${i.level}] ${i.message}`).join("\n")
+      : `${id}: OK, no consistency issues`,
+      r.issues.some(i => i.level === "error") ? "err" : "warn");
+  } catch (e) { msg(e.message, "err"); }
+}
+async function del(id) {
+  if (!confirm(`Delete ${id}? Profile files and keyring refs are removed.`)) return;
+  try { await api(`/profiles/${id}`, {method: "DELETE"}); msg(""); }
+  catch (e) { msg(e.message, "err"); }
+  load();
+}
+document.getElementById("create").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const body = {id: f.get("id"), template: f.get("template"),
+                proxy: f.get("proxy") || null};
+  try { await api("/profiles/from-template", {method: "POST",
+        body: JSON.stringify(body)}); msg(""); ev.target.reset(); }
+  catch (e) { msg(e.message, "err"); }
+  load();
+};
+let agentTimer = null;
+document.getElementById("agent-run").onclick = async () => {
+  const id = document.getElementById("agent-profile").value;
+  const log = document.getElementById("agent-log");
+  if (!id) { log.textContent = "Create a profile first."; return; }
+  try {
+    await api(`/profiles/${id}/agent`, {method: "POST", body: JSON.stringify({
+      task: document.getElementById("agent-task").value,
+      model: document.getElementById("agent-model").value,
+      base_url: document.getElementById("agent-base").value})});
+  } catch (e) { log.textContent = e.message; return; }
+  clearInterval(agentTimer);
+  agentTimer = setInterval(async () => {
+    try {
+      const r = await api(`/profiles/${id}/agent`);
+      log.textContent = r.steps.map(s => JSON.stringify(s)).join("\n") +
+        (r.status !== "running" ? `\n[${r.status}] ${r.answer}` : "\n…running");
+      if (r.status !== "running") { clearInterval(agentTimer); load(); }
+    } catch (e) { clearInterval(agentTimer); log.textContent = e.message; }
+  }, 1500);
+};
+if (!token) msg("Missing token: open the URL printed by `aifb serve`.", "err");
+loadTemplates().then(load).catch(e => msg(e.message, "err"));
+</script>
+</body>
+</html>
