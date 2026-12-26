@@ -1,0 +1,10 @@
+aifb
+Copyright the aifb contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components (downloaded at first run, not bundled):
+- Camoucat browser (formerly Camoufox), Mozilla Public License 2.0
+  https://github.com/daijro/camoucat
+- Camoucat Python launcher, MIT License
+  https://github.com/CamouBrowser/camoucore

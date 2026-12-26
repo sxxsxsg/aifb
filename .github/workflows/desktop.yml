@@ -1,0 +1,112 @@
+name: desktop
+permissions:
+  contents: write
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
+      - name: Build sidecar
+        run: |
+          pip install -e . pyinstaller
+          python desktop/build-sidecar.py
+      - name: Sidecar smoke test
+        shell: bash
+        env:
+          AIFB_API_TOKEN: ci-smoke
+        run: |
+          # v0.0.1 shipped a sidecar that built fine but could not launch
+          # the browser (camoucat not bundled). Verify the packaged binary
+          # serves, creates a profile, and can import the engine stack.
+          BIN="desktop/src-tauri/sidecar/aifb-sidecar/aifb-sidecar"
+          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
+          export AIFB_HOME="$RUNNER_TEMP/aifb-smoke"
+          "$BIN" serve --port 18766 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18766/health && break || sleep 1
+          done
+          curl -sf http://127.0.0.1:18766/health
+          curl -sf -X POST http://127.0.0.1:18766/profiles/from-template \
+            -H "x-aifb-token: ci-smoke" -H "Content-Type: application/json" \
+            -d '{"id":"ci-smoke","template":"win-office-sg","proxy":null}' > /dev/null
+          curl -sf http://127.0.0.1:18766/profiles -H "x-aifb-token: ci-smoke" | grep -q ci-smoke
+          # Engine stack must be importable inside the frozen binary
+          # (camoucore's GPU probe re-invokes it with -m).
+          "$BIN" -m camoucat --help > /dev/null
+          echo "sidecar smoke ok"
+      - name: Build desktop app
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm install
+          case "$RUNNER_OS" in
+            Linux)   BUNDLES="appimage,deb" ;;
+            macOS)   BUNDLES="dmg" ;;
+            Windows) BUNDLES="nsis" ;;
+          esac
+          npx tauri build --bundles "$BUNDLES"
+      - name: Windows portable zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "desktop/src-tauri/target/release/bundle/portable"
+          New-Item -ItemType Directory -Force "$dir/sidecar" | Out-Null
+          Copy-Item desktop/src-tauri/target/release/aifb-desktop.exe "$dir/aifb.exe"
+          Copy-Item -Recurse desktop/src-tauri/sidecar/aifb-sidecar "$dir/sidecar/"
+          Compress-Archive "$dir/*" "desktop/src-tauri/target/release/bundle/aifb_0.0.2_x64-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aifb-${{ matrix.os }}
+          path: |
+            desktop/src-tauri/target/release/bundle/**/*
+          if-no-files-found: error
+  release:
+    # Single publisher: a partial matrix must never create a public
+    # release missing platforms.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: bundles
+      - name: Verify all five packages exist
+        shell: bash
+        run: |
+          set -e
+          for pat in '*.dmg' '*-setup.exe' '*_x64-portable.zip' '*.AppImage' '*.deb'; do
+            found=$(find bundles -name "$pat" | head -1)
+            [ -n "$found" ] || { echo "missing package: $pat"; exit 1; }
+            echo "ok: $found"
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            bundles/**/*.dmg
+            bundles/**/*-setup.exe
+            bundles/**/*_x64-portable.zip
+            bundles/**/*.AppImage
+            bundles/**/*.deb
