@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.egg-info/
+fetch.log
+sprint1-63-brief-output.json
+.tmp/
+.data/
+reports/
+scripts_detect.py
+desktop/src-tauri/sidecar/
+desktop/src-tauri/target/
+desktop/node_modules/
+PLAN.md
+SPRINT1-63.md
